@@ -66,6 +66,45 @@ class EmbedActivityTest {
         assertFalse("not marked as an app's web view", w.settings.userAgentString.contains("; wv"))
     }
 
+    /* the player's own "Upload subtitle file": the phone's picker opens, and the file picked
+       (or nothing, when the picker is closed) goes back to the player */
+    @Test fun theUploadButtonOpensThePickerAndHandsTheFileBack() {
+        val i = Intent().setClassName("com.kurdistan.iptv", "com.kurdistan.iptv.EmbedActivity")
+            .putExtra(EmbedActivity.SPEC, spec("https://vaplayer.ru/embed/movie/1792170"))
+        val a = Robolectric.buildActivity(EmbedActivity::class.java, i).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        val w = webOf(a)
+        val chrome = shadowOf(w).webChromeClient!!
+        val params = object : android.webkit.WebChromeClient.FileChooserParams() {
+            override fun getMode() = MODE_OPEN
+            override fun getAcceptTypes() = arrayOf(".srt", ".vtt")
+            override fun isCaptureEnabled() = false
+            override fun getTitle(): CharSequence? = null
+            override fun getFilenameHint(): String? = null
+            override fun createIntent() = Intent(Intent.ACTION_GET_CONTENT)
+        }
+        var got: Array<Uri>? = arrayOf()
+        var calls = 0
+        assertTrue("the app opens a picker", chrome.onShowFileChooser(w, { calls++; got = it }, params))
+        val started = shadowOf(a).nextStartedActivityForResult
+        val inner = started.intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals(Intent.ACTION_GET_CONTENT, inner.action)
+        assertEquals("*/*", inner.type)
+
+        val file = Uri.parse("content://com.android.providers.downloads.documents/document/42")
+        shadowOf(a).receiveResult(started.intent, android.app.Activity.RESULT_OK, Intent().setData(file))
+        assertEquals(1, calls)
+        assertEquals(file, got!!.single())
+
+        /* closed without a choice: the player is told so, once */
+        calls = 0
+        assertTrue(chrome.onShowFileChooser(w, { calls++; got = it }, params))
+        val again = shadowOf(a).nextStartedActivityForResult
+        shadowOf(a).receiveResult(again.intent, android.app.Activity.RESULT_CANCELED, null)
+        assertEquals(1, calls)
+        assertEquals(null, got)
+    }
+
     @Test fun nothingToPlayClosesAtOnce() {
         val i = Intent().setClassName("com.kurdistan.iptv", "com.kurdistan.iptv.EmbedActivity")
             .putExtra(EmbedActivity.SPEC, "{\"urls\":[\"javascript:alert(1)\"]}")
