@@ -15,8 +15,21 @@
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{overscroll-behavior:none}
+/* The app's own Arabic-script letters (fonts/, SIL Open Font Licence): Noto Kufi Arabic for
+   Kurdish, Cairo for Arabic. Arabic letters only (unicode-range): Latin text keeps the system
+   font. Arabic falls back to Kufi for the Kurdish letters Cairo lacks (ڕ ڵ ێ ۆ ە ڤ), and a
+   device that cannot load them shows the system font, as before. */
+@font-face{font-family:"KIPTV Kufi";font-style:normal;font-weight:100 900;font-display:swap;
+  src:url(fonts/kufi.woff2) format("woff2-variations"),url(fonts/kufi.woff2) format("woff2");
+  unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+200C-200F,U+FB50-FDFF,U+FE70-FEFF}
+@font-face{font-family:"KIPTV Cairo";font-style:normal;font-weight:200 1000;font-display:swap;
+  src:url(fonts/cairo.woff2) format("woff2-variations"),url(fonts/cairo.woff2) format("woff2");
+  unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+200C-200F,U+FB50-FDFF,U+FE70-FEFF}
 body{margin:0;background:var(--bg);color:var(--text);
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+html:lang(ku) body{font-family:"KIPTV Kufi",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+html:lang(ar) body{font-family:"KIPTV Cairo","KIPTV Kufi",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+input,select,textarea,button{font-family:inherit}
 body::before{content:"";position:fixed;inset:0 0 auto;height:340px;z-index:0;pointer-events:none;
   background:radial-gradient(130% 100% at 50% 0%,rgba(232,179,60,.07),transparent 60%)}
 
@@ -5356,8 +5369,9 @@ function hashStr(x){ var h = 5381; x = String(x); for(var i = 0; i < x.length; i
 
 /* ---- what has been made: stream address (or film) -> language -> file ---- */
 function subMap(){ var o = null; try{ o = JSON.parse(lsGet("kiptv_subs", "{}")) }catch(e){} return o || {} }
-/* KU_V: Kurdish files made before the Google fixes of this version are made again once */
-var KU_V = 2;
+/* KU_V: Kurdish files made before the Google fixes of this version are made again once
+   (3: files that kept some English lines are made again, without them) */
+var KU_V = 3;
 function subHave(key, lang){
   var m = subMap(), r = m[key] && m[key][lang] || null;
   return r && lang === "ku-ai" && (r.v || 0) < KU_V ? null : r;
@@ -5757,8 +5771,43 @@ function aiSrt(srt, onPct, partKey, about, srcLang){
   };
   var crew = [];
   for(var w = 0; w < Math.min(eng === "google" ? 1 : 5, batches.length); w++) crew.push(worker());
+  /* No English line may stay in a Kurdish file. A cue the answer skipped, or one that came
+     back still in Latin letters (Google now and then returns a line untranslated, and leaves
+     out a line of a batch), is asked again on its own, in small batches, twice at most.
+     Whatever is still English after that is left out - unless it is a word or two (a name,
+     "OK"), which reads the same in any subtitle. */
+  var hasLatin = function(x){ return /[A-Za-z]{2,}/.test(String(x || "")) };
+  var hasKurdish = function(x){ return /[؀-ۿ]/.test(String(x || "")) };
+  var said = function(c){ return eng === "google" ? (c.q || "") : String(c.tx || "").replace(/<[^>]*>|\{[^}]*\}/g, "") };
+  var english = function(){
+    return cues.filter(function(c){
+      var d = part.done[c.i];
+      if(d === "") return false;                         /* nothing to say (a sound note) */
+      return hasLatin(said(c)) && (d == null || !hasKurdish(d));
+    });
+  };
+  var again = function(round){
+    var miss = english();
+    if(failed || !miss.length || round >= 2) return Promise.resolve();
+    miss.forEach(function(c){ delete part.done[c.i] });
+    var small = [];
+    for(var k = 0; k < miss.length; k += 20) small.push(miss.slice(k, k + 20));
+    return small.reduce(function(p, b){
+      return p.then(function(){
+        return (eng === "google" ? gBatch(b, 0) : aiBatchSafe(b, 0, { about: about || "", before: [] })).then(function(by){
+          b.forEach(function(c){ if(by[c.i] != null && String(by[c.i]).trim()) part.done[c.i] = by[c.i] });
+        }, function(){});
+      });
+    }, Promise.resolve()).then(function(){ return again(round + 1) });
+  };
   return Promise.all(crew).then(function(){
     if(failed) throw failed;
+    return again(0);
+  }).then(function(){
+    english().forEach(function(c){
+      var words = said(c).replace(/[^A-Za-z' -]+/g, " ").trim().split(/\s+/).filter(Boolean).length;
+      if(words > 2){ part.done[c.i] = ""; if(eng !== "google") c.tx = "" }
+    });
     cues.forEach(function(c){ if(part.done[c.i] != null) c.tx = eng === "google" ? (part.done[c.i] ? cueJoin(c, part.done[c.i]) : "") : kuLines(kuWrap(kuFix(part.done[c.i]))) });
     if(partKey) delete SUBPART[partKey];
     return srtBuild(cues.filter(function(c){ return String(c.tx).replace(/<[^>]*>|\{[^}]*\}|\u200F/g, "").trim() }));

@@ -103,6 +103,10 @@ if (WITH_CHANNELS) {
   fs.copyFileSync(bare, path.join(out, "channels.js"));
 }
 fs.copyFileSync(path.join(assets, "welcome.mp3"), path.join(out, "welcome.mp3"));
+/* the page's own fonts (Noto Kufi Arabic for Kurdish, Cairo for Arabic) and their licences */
+fs.mkdirSync(path.join(out, "fonts"), { recursive: true });
+for (const name of fs.readdirSync(path.join(assets, "fonts")))
+  fs.copyFileSync(path.join(assets, "fonts", name), path.join(out, "fonts", name));
 for (const name of ["vidaa-player.js", "vidaa-extras.js", "icon.png", "largeIcon.png", "splash.png"])
   fs.copyFileSync(path.join(here, name), path.join(out, name));
 fs.mkdirSync(path.join(out, "lib"));
