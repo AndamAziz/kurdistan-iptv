@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/"/>
+    <!-- a Kurdish subtitle the app made, handed to Movies Online's player when it asks for a file -->
+    <files-path name="subs" path="subs/"/>
 </paths>
