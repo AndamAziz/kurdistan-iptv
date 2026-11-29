@@ -5804,7 +5804,8 @@ function prepareSub(tg, lang, onPct, noHash){
     var same = subHave(qk, lang);          /* made already, for this film from another list */
     if(same){ subKeep([tg.u], lang, same); return same }
     tell(2);
-    return osSearch(q, hash).then(function(list){
+    /* with the web player's own English at hand, a search that fails is no dead end */
+    return osSearch(q, hash).catch(function(e){ if(lang === "ku-ai" && tg.enSrc) return []; throw e }).then(function(list){
       var pick = function(l){ return list.filter(function(x){ return x.lang === l })[0] };
       var store = function(text){
         var f = subSave("s" + hashStr(qk) + "_" + lang + ".srt", text);
@@ -5820,10 +5821,14 @@ function prepareSub(tg, lang, onPct, noHash){
         tell(30);
         return osDownload(it.id).then(store);
       }
-      var src = pick("en") || pick("ar") || list.filter(function(x){ return !x.mt })[0] || list[0];
+      /* OpenSubtitles' English first; then the English the web player (Movies Online) found
+         for itself - a new film or episode is often there before it is on OpenSubtitles;
+         only then another language */
+      var src = pick("en") || (tg.enSrc ? { lang: "en", own: tg.enSrc } : null) || pick("ar")
+             || list.filter(function(x){ return !x.mt })[0] || list[0];
       if(!src) throw new Error(t().subNone.replace("%s", "English"));
       var mem = SUBPART["src:" + qk];        /* a stopped job's English is not downloaded again */
-      return (mem ? Promise.resolve(mem) : osDownload(src.id)).then(function(srt){
+      return (mem ? Promise.resolve(mem) : src.own ? Promise.resolve(src.own) : osDownload(src.id)).then(function(srt){
         SUBPART["src:" + qk] = srt;
         tell(6);
         /* the English it is made from is kept too: one more choice, no second download */
@@ -5977,10 +5982,39 @@ window.kiptvSubReq = function(u, lang){
   });
  }catch(e){ nativeSub("subFail", u, lang, String(e && e.message ? e.message : e)) }
 };
+/* A WebVTT file (what web players mostly load) as SubRip, the form the rest works in:
+   no header, NOTE or STYLE blocks, no cue settings, commas in the times, numbered.
+   A SubRip file comes back as it is. */
+function subToSrt(x){
+  x = String(x || "").replace(/^﻿/, "").replace(/\r/g, "");
+  if(!/^\s*WEBVTT/.test(x)) return x;
+  var two = function(v){ v = String(parseInt(v, 10) || 0); return v.length < 2 ? "0" + v : v };
+  var tm = function(v){
+    var p = v.replace(",", ".").split(":");
+    if(p.length === 2) p.unshift("0");
+    var sec = p[2].split(".");
+    return two(p[0]) + ":" + two(p[1]) + ":" + two(sec[0]) + "," + ((sec[1] || "") + "000").slice(0, 3);
+  };
+  var out = [];
+  x.split(/\n[ \t]*\n/).forEach(function(b){
+    var ln = b.split("\n"), i = 0;
+    while(i < ln.length && ln[i].indexOf("-->") < 0) i++;
+    if(i >= ln.length) return;
+    var m = ln[i].match(/^\s*((?:\d+:)?\d+:\d+(?:[.,]\d+)?)\s*-->\s*((?:\d+:)?\d+:\d+(?:[.,]\d+)?)/);
+    if(!m) return;
+    var tx = ln.slice(i + 1).join("\n").replace(/<\/?(c|v|lang|ruby|rt)(\.[^>\s]*)?(\s[^>]*)?>/g, "")
+               .replace(/<\d+:\d+[^>]*>/g, "").trim();
+    if(tx) out.push((out.length + 1) + "\n" + tm(m[1]) + " --> " + tm(m[2]) + "\n" + tx);
+  });
+  return out.length ? out.join("\n\n") + "\n" : "";
+}
+
 /* Movies Online (GitHub build): the web player asks, through the app, for the Kurdish
    subtitle of what it plays - by the TMDB number in its address. The same making as for a
-   panel's film (the English found by that number, translated, kept), told back by id. */
-window.kiptvEmbedSub = function(id, kind, tmdb, s, e, title){
+   panel's film (the English found by that number, translated, kept), told back by id.
+   en: the English subtitle the web player itself had loaded, when the app could read it -
+   used when OpenSubtitles has no English (yet) for this film or episode. */
+window.kiptvEmbedSub = function(id, kind, tmdb, s, e, title, en){
   var o = window.AndroidPlayer;
   var send = function(fn, v){ try{ if(o && o[fn]) o[fn](String(id), v) }catch(x){} };
   try{
@@ -5988,6 +6022,8 @@ window.kiptvEmbedSub = function(id, kind, tmdb, s, e, title){
     var tg = tv ? { u: "vid:tv:" + tmdb + ":" + s + ":" + e, n: String(title || ""), kind: "episode",
                     ptmdb: String(tmdb), s: parseInt(s, 10) || 1, e: parseInt(e, 10) || 1 }
                 : { u: "vid:movie:" + tmdb, n: String(title || ""), kind: "movie", tmdb: String(tmdb) };
+    var own = en ? subToSrt(en) : "";
+    if(srtParse(own).length >= 5) tg.enSrc = own;
     prepareSub(tg, "ku-ai", function(p){ send("embedSubProgress", Math.max(1, Math.min(100, Math.round(p) || 1))) }, true)
       .then(function(rec){ send("embedSubReady", String(rec.f || "")) },
             function(err){ send("embedSubFail", String(err && err.message ? err.message : err)) });
