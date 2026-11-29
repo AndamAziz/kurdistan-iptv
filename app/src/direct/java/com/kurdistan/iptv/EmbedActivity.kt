@@ -32,6 +32,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -41,7 +42,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * Movies Online: VidAPI's web player, full screen, inside the app.
@@ -82,6 +86,11 @@ class EmbedActivity : Activity() {
     private var subOnPlayer = false
     /* the player had no file box to fill: its next own "Upload subtitle file" gets this file */
     private var subArmedAt = 0L
+    /* The subtitle files the web player itself has loaded on this server (address -> the page
+       that asked for it), oldest first. Only looked at, never changed: when OpenSubtitles has
+       no English yet for a new film or episode, the player's own English is what the Kurdish
+       is made from. Filled on the WebView's own threads. */
+    private val subSeen = java.util.Collections.synchronizedMap(LinkedHashMap<String, String>())
 
     private var custom: View? = null
     private var customCb: WebChromeClient.CustomViewCallback? = null
@@ -146,6 +155,12 @@ class EmbedActivity : Activity() {
                 val s = u.scheme?.lowercase() ?: return true
                 if (s != "http" && s != "https") return true    /* intent://, market://: never */
                 return !hostOk(u.host)                    /* an advert taking over the page: refused */
+            }
+
+            /* only noted (see subSeen): every request goes on to the player unchanged */
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+                try { seeSub(req) } catch (e: Exception) { }
+                return null
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -226,6 +241,7 @@ class EmbedActivity : Activity() {
         at = i.coerceIn(0, urls.size - 1)
         subOnPlayer = false
         subArmedAt = 0
+        subSeen.clear()
         subDraw()
         srvBtn?.text = labels.getOrNull(at)?.takeIf { it.isNotBlank() } ?: "Server ${at + 1}"
         web.loadUrl(urls[at])
@@ -249,14 +265,98 @@ class EmbedActivity : Activity() {
         if (path != null && File(path).isFile) { subApply(path); return }
         if (subBusy) return                                   /* it is on its way: the button shows how far */
         val w = subWhat ?: return
-        subId = "e" + System.nanoTime()
-        val title = JSONObject.quote(spec.optString("title"))
-        val code = "window.kiptvEmbedSub&&kiptvEmbedSub(" + JSONObject.quote(subId) + "," + JSONObject.quote(w[0]) + "," +
-            JSONObject.quote(w[1]) + "," + JSONObject.quote(w[2]) + "," + JSONObject.quote(w[3]) + "," + title + ")"
-        if (!EmbedSubs.ask(code)) { note(SUB_NO_PAGE); return }
+        val id = "e" + System.nanoTime()
+        subId = id
         subBusy = true
         subDraw()
+        /* the player's own English goes along: the app's page uses it when OpenSubtitles has none */
+        playerEnglish { en ->
+            if (id != subId || isFinishing) return@playerEnglish
+            val title = JSONObject.quote(spec.optString("title"))
+            val code = "window.kiptvEmbedSub&&kiptvEmbedSub(" + JSONObject.quote(id) + "," + JSONObject.quote(w[0]) + "," +
+                JSONObject.quote(w[1]) + "," + JSONObject.quote(w[2]) + "," + JSONObject.quote(w[3]) + "," + title + "," +
+                JSONObject.quote(en) + ")"
+            if (!EmbedSubs.ask(code)) { subBusy = false; subDraw(); note(SUB_NO_PAGE) }
+        }
     }
+
+    /** a subtitle file the player is loading: kept by address, the newest last, a few dozen at most */
+    private fun seeSub(req: WebResourceRequest) {
+        val u = req.url ?: return
+        val s = u.scheme?.lowercase()
+        if (s != "http" && s != "https") return
+        val all = u.toString()
+        if (all.length > 2000 || !SUB_FILE.containsMatchIn(all.lowercase())) return
+        val ref = req.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value ?: ""
+        synchronized(subSeen) {
+            subSeen.remove(all)
+            subSeen[all] = ref
+            while (subSeen.size > 40) subSeen.remove(subSeen.keys.first())
+        }
+    }
+
+    /** The English the web player has, as subtitle text, or "" - first from the player's own
+        text tracks in the page, else by fetching the subtitle file it loaded (an English one
+        first, the newest first). Answers on the main thread. */
+    private fun playerEnglish(done: (String) -> Unit) {
+        var answered = false
+        val answer = { t: String -> if (!answered) { answered = true; done(t) } }
+        /* never more than a few seconds: without it the Kurdish is still tried from OpenSubtitles */
+        ui.postDelayed({ answer("") }, 12_000L)
+        val fromFiles = {
+            val seen = synchronized(subSeen) { subSeen.entries.map { it.key to it.value } }.reversed()
+                .filterNot { Uri.decode(it.first).lowercase().let { a -> KURDISH_HINT.containsMatchIn(a) || THUMBS_HINT.containsMatchIn(a) } }
+            val list = seen.sortedByDescending { if (ENGLISH_HINT.containsMatchIn(Uri.decode(it.first).lowercase())) 1 else 0 }.take(3)
+            if (list.isEmpty()) answer("")
+            else {
+                val ua = web.settings.userAgentString
+                val cookies = list.map { CookieManager.getInstance().getCookie(it.first) ?: "" }
+                Thread {
+                    var got = ""
+                    for ((k, f) in list.withIndex()) {
+                        got = fetchText(f.first, f.second, ua, cookies[k])
+                        if (got.isNotEmpty()) break
+                    }
+                    ui.post { answer(got) }
+                }.start()
+            }
+        }
+        try {
+            web.evaluateJavascript(TRACKS_JS) { r ->
+                val t = try { JSONTokener(r ?: "").nextValue() as? String ?: "" } catch (e: Exception) { "" }
+                if (t.contains("-->")) answer(t) else fromFiles()
+            }
+        } catch (e: Exception) { fromFiles() }
+    }
+
+    /** one subtitle file, asked for as the player asked for it; "" when it is not one */
+    private fun fetchText(url: String, referer: String, ua: String, cookie: String): String = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", ua)
+        if (referer.isNotEmpty()) c.setRequestProperty("Referer", referer)
+        if (cookie.isNotEmpty()) c.setRequestProperty("Cookie", cookie)
+        try {
+            if (c.responseCode !in 200..299) "" else {
+                val bytes = c.inputStream.use { inp ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > 3_000_000) break         /* no subtitle is this big */
+                    }
+                    out.toByteArray()
+                }
+                val t = String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+                /* a seek-bar picture list (.vtt of image addresses) is not a subtitle */
+                if (t.contains("-->") && !PICTURES.containsMatchIn(t)) t else ""
+            }
+        } finally { c.disconnect() }
+    } catch (e: Exception) { "" }
 
     private fun onSub(id: String, kind: String, value: String) {
         if (id != subId || isFinishing) return
@@ -488,5 +588,30 @@ class EmbedActivity : Activity() {
         private const val SUB_FAILED = "ژێرنووسی کوردی بۆ ئەم فیلمە دروست نەکرا"
         private const val SUB_NO_PAGE = "ئەپەکە دابخە و دووبارە بیکەرەوە، پاشان هەوڵ بدەرەوە"
         private const val PICK_FILE = 4107
+        /* an address that is a subtitle file: .srt / .vtt, or one asked for in that form */
+        private val SUB_FILE = Regex("\\.(srt|vtt)(\\?|#|$)|[?&](format|type|ext)=(srt|vtt)\\b")
+        private val ENGLISH_HINT = Regex("(^|[^a-z])(en|eng|english)([^a-z]|$)")
+        /* our own Kurdish file (once put into the player) is never taken for the English */
+        private val KURDISH_HINT = Regex("ku-ai|kurdish|kurd|کورد")
+        /* the .vtt files players use for the seek bar's little pictures */
+        private val THUMBS_HINT = Regex("thumb|sprite|storyboard|preview")
+        private val PICTURES = Regex("#xywh=|\\.(jpe?g|png|webp)(\\s|#|$)", RegexOption.IGNORE_CASE)
+        /* the player's own subtitle tracks, read in the page: the English one (or the one
+           showing), never our Kurdish one, as SubRip text - or "" */
+        private const val TRACKS_JS = "(function(){" +
+            "function p(v,n){v=String(v);while(v.length<n)v='0'+v;return v}" +
+            "function f(s){var ms=Math.max(0,Math.round(s*1000));return p(Math.floor(ms/3600000),2)+':'+p(Math.floor(ms/60000)%60,2)+':'+p(Math.floor(ms/1000)%60,2)+','+p(ms%1000,3)}" +
+            "try{var vs=document.querySelectorAll('video'),best='',bs=-1;" +
+            "for(var i=0;i<vs.length;i++){var tt=vs[i].textTracks||[];" +
+            "for(var j=0;j<tt.length;j++){var k=tt[j];" +
+            "if(k.kind!='subtitles'&&k.kind!='captions')continue;" +
+            "if(/ku-ai|kurd|\u06A9\u0648\u0631\u062F/i.test((k.label||'')+' '+(k.language||'')))continue;" +
+            "var c=k.cues;if(!c||c.length<5)continue;" +
+            "var sc=((/^en/i.test(k.language||'')||/english/i.test(k.label||''))?2:0)+(k.mode=='showing'?1:0);" +
+            "if(sc<=bs)continue;var o=[];" +
+            "for(var n=0;n<c.length;n++){var q=c[n],tx=q.text||'';if(!tx)continue;" +
+            "o.push((o.length+1)+'\\n'+f(q.startTime)+' --> '+f(q.endTime)+'\\n'+tx)}" +
+            "if(o.length>=5){bs=sc;best=o.join('\\n\\n')+'\\n'}}}" +
+            "return best}catch(e){return ''}})()"
     }
 }
