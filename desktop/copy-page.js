@@ -13,3 +13,9 @@ for (const name of ["index.html", "channels.js"]) {
   fs.copyFileSync(src, path.join(to, name));
   console.log("copied " + name + "  (" + fs.statSync(src).size + " bytes)");
 }
+/* the page's own fonts (Noto Kufi Arabic for Kurdish, Cairo for Arabic) and their licences */
+fs.mkdirSync(path.join(to, "fonts"), { recursive: true });
+for (const name of fs.readdirSync(path.join(from, "fonts"))) {
+  fs.copyFileSync(path.join(from, "fonts", name), path.join(to, "fonts", name));
+  console.log("copied fonts/" + name);
+}

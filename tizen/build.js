@@ -54,6 +54,10 @@ page = patch(page, '  h += setRowC("c-green", ICON.down, d.updCheck,', '  if(!wi
 fs.writeFileSync(path.join(out, "index.html"), page);
 
 for (const name of ["channels.js", "welcome.mp3"]) fs.copyFileSync(path.join(assets, name), path.join(out, name));
+/* the page's own fonts (Noto Kufi Arabic for Kurdish, Cairo for Arabic) and their licences */
+fs.mkdirSync(path.join(out, "fonts"), { recursive: true });
+for (const name of fs.readdirSync(path.join(assets, "fonts")))
+  fs.copyFileSync(path.join(assets, "fonts", name), path.join(out, "fonts", name));
 fs.copyFileSync(path.join(__dirname, "tizen-player.js"), path.join(out, "tizen-player.js"));
 fs.copyFileSync(path.join(__dirname, "icon.png"), path.join(out, "icon.png"));
 fs.writeFileSync(path.join(out, "config.xml"),
