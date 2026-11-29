@@ -366,6 +366,7 @@ class MainActivity : ComponentActivity() {
         }
 
         webView = findViewById(R.id.webView)
+        EmbedSubs.attach(this)
         playerLayer = findViewById(R.id.playerLayer)
         /* the page kept awake under the player (wakePage) takes no touch while the player is open */
         webFocusable = webView.isFocusable
@@ -831,6 +832,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /* Movies Online's player asked for the Kurdish subtitle (EmbedSubs): the page's answers */
+        @android.webkit.JavascriptInterface
+        fun embedSubProgress(id: String, pct: Int) = EmbedSubs.emit(id, "p", pct.toString())
+
+        @android.webkit.JavascriptInterface
+        fun embedSubReady(id: String, path: String) = EmbedSubs.emit(id, "r", path)
+
+        @android.webkit.JavascriptInterface
+        fun embedSubFail(id: String, message: String) = EmbedSubs.emit(id, "f", message)
+
         /** a subtitle file is ready: lang is the page's name for it (ku-ai, en ...), code its language code */
         @android.webkit.JavascriptInterface
         fun subReady(url: String, lang: String, code: String, label: String, path: String) {
@@ -1062,6 +1073,12 @@ class MainActivity : ComponentActivity() {
     /* ---- talking to the page ---- */
     private fun js(code: String) {
         try { webView.evaluateJavascript(code, null) } catch (e: Exception) { }
+    }
+
+    /** for Movies Online's player (EmbedSubs): the page is asked, awake */
+    fun runPageJs(code: String) {
+        try { webView.resumeTimers() } catch (e: Exception) { }
+        js(code)
     }
 
     private fun askSubInfo(u: String) {
@@ -3824,6 +3841,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        EmbedSubs.detach(this)
         handler.removeCallbacksAndMessages(null)
         stopRadio()
         releaseSession()

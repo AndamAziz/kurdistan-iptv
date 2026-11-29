@@ -5975,6 +5975,23 @@ window.kiptvSubReq = function(u, lang){
   });
  }catch(e){ nativeSub("subFail", u, lang, String(e && e.message ? e.message : e)) }
 };
+/* Movies Online (GitHub build): the web player asks, through the app, for the Kurdish
+   subtitle of what it plays - by the TMDB number in its address. The same making as for a
+   panel's film (the English found by that number, translated, kept), told back by id. */
+window.kiptvEmbedSub = function(id, kind, tmdb, s, e, title){
+  var o = window.AndroidPlayer;
+  var send = function(fn, v){ try{ if(o && o[fn]) o[fn](String(id), v) }catch(x){} };
+  try{
+    var tv = kind === "tv";
+    var tg = tv ? { u: "vid:tv:" + tmdb + ":" + s + ":" + e, n: String(title || ""), kind: "episode",
+                    ptmdb: String(tmdb), s: parseInt(s, 10) || 1, e: parseInt(e, 10) || 1 }
+                : { u: "vid:movie:" + tmdb, n: String(title || ""), kind: "movie", tmdb: String(tmdb) };
+    prepareSub(tg, "ku-ai", function(p){ send("embedSubProgress", Math.max(1, Math.min(100, Math.round(p) || 1))) }, true)
+      .then(function(rec){ send("embedSubReady", String(rec.f || "")) },
+            function(err){ send("embedSubFail", String(err && err.message ? err.message : err)) });
+  }catch(x){ send("embedSubFail", String(x && x.message ? x.message : x)) }
+};
+
 /* an episode or film that has just started: the language last chosen, if it is not on it yet */
 window.kiptvSubAuto = function(u){
   var l = subPref();
