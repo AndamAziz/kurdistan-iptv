@@ -3,7 +3,9 @@ package com.kurdistan.iptv
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -27,6 +29,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -58,6 +61,9 @@ class EmbedActivity : Activity() {
     private var at = 0
     /* the sites this player may show as its main page */
     private val allowed = mutableSetOf("vaplayer.ru", "vidapi.xyz", "vidapi.site", "vidsrc.sh", "mv.andam.uk")
+
+    /* a file the player asks for (its own "Upload subtitle file"): the answer goes here */
+    private var fileCb: ValueCallback<Array<Uri>>? = null
 
     private var custom: View? = null
     private var customCb: WebChromeClient.CustomViewCallback? = null
@@ -140,6 +146,30 @@ class EmbedActivity : Activity() {
             override fun onHideCustomView() = leaveCustom()
 
             override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+            /* The player's "Upload subtitle file" is a web file input, and a WebView shows no
+               file picker unless the app opens one: the button did nothing. The phone's own
+               picker opens now; only the file the person picks reaches the player (read once,
+               by the player, in the page - nothing is kept or sent anywhere by the app). Any
+               kind of file can be picked: .srt / .vtt / .ass have no common MIME type, and the
+               player itself tells a subtitle from anything else. */
+            override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>,
+                                           params: FileChooserParams): Boolean {
+                fileCb?.onReceiveValue(null)
+                fileCb = cb
+                val pick = Intent(Intent.ACTION_GET_CONTENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                return try {
+                    startActivityForResult(Intent.createChooser(pick, params.title ?: "Subtitle file"), PICK_FILE)
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    /* a TV with no file picker: the player is told nothing was picked */
+                    fileCb = null
+                    false
+                }
+            }
         }
 
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -290,6 +320,25 @@ class EmbedActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
+    @Deprecated("Activity result of the file picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PICK_FILE) {
+            /* read here rather than with FileChooserParams.parseResult, which goes through the
+               WebView provider: one file, several, or none when the picker was closed */
+            val got: Array<Uri>? = if (resultCode != RESULT_OK || data == null) null else {
+                val list = ArrayList<Uri>()
+                data.clipData?.let { c -> for (k in 0 until c.itemCount) c.getItemAt(k).uri?.let { list.add(it) } }
+                if (list.isEmpty()) data.data?.let { list.add(it) }
+                if (list.isEmpty()) null else list.toTypedArray()
+            }
+            fileCb?.onReceiveValue(got)
+            fileCb = null
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onPause() {
         super.onPause()
         if (::web.isInitialized) web.onPause()
@@ -304,6 +353,8 @@ class EmbedActivity : Activity() {
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        fileCb?.onReceiveValue(null)
+        fileCb = null
         if (::web.isInitialized) {
             try {
                 web.stopLoading()
@@ -317,5 +368,6 @@ class EmbedActivity : Activity() {
 
     companion object {
         const val SPEC = "spec"
+        private const val PICK_FILE = 4107
     }
 }
